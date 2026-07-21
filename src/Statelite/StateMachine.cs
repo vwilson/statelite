@@ -38,7 +38,8 @@ public sealed class StateMachine<TState, TTrigger>
     /// unhandled trigger — inspect the returned union (or call
     /// <see cref="FireResult{TState, TTrigger}.EnsureTransitioned"/> when it should be impossible).
     /// Throws <see cref="InvalidOperationException"/> — before any action has run — when the
-    /// transition would involve async entry/exit actions; use <see cref="FireAsync"/> there.
+    /// fire would need an await: rule resolution reaches an async rule, or the transition
+    /// involves async entry/exit actions. Use <see cref="FireAsync"/> there.
     /// </summary>
     public FireResult<TState, TTrigger> Fire(TTrigger trigger)
     {
@@ -64,7 +65,7 @@ public sealed class StateMachine<TState, TTrigger>
                     transition = new(State, destination(trigger), trigger);
                     break;
                 default:
-                    throw new UnreachableException();
+                    throw new UnreachableException(); // FindRule throws before returning an async rule
             }
 
             Execute(transition);
@@ -82,11 +83,12 @@ public sealed class StateMachine<TState, TTrigger>
     }
 
     /// <summary>
-    /// Like <see cref="Fire"/>, but awaits async entry/exit actions, interleaved with sync
-    /// ones in registration order. Must be awaited before the next fire — firing while a
-    /// previous <see cref="FireAsync"/> is still pending throws.
-    /// <paramref name="cancellationToken"/> is observed before anything runs and flows to
-    /// every async action registered with a token-accepting overload.
+    /// Like <see cref="Fire"/>, but evaluates async rules and awaits async entry/exit
+    /// actions, interleaved with sync ones in registration order. Must be awaited before
+    /// the next fire — firing while a previous <see cref="FireAsync"/> is still pending
+    /// throws. <paramref name="cancellationToken"/> is observed before anything runs and
+    /// flows to every async guard, destination selector, and action registered with a
+    /// token-accepting overload.
     /// </summary>
     public async ValueTask<FireResult<TState, TTrigger>> FireAsync(
         TTrigger trigger, CancellationToken cancellationToken = default)
@@ -98,17 +100,24 @@ public sealed class StateMachine<TState, TTrigger>
         _firing = true;
         try
         {
-            switch (FindRule(trigger))
+            switch (await FindRuleAsync(trigger, cancellationToken).ConfigureAwait(false))
             {
                 case null:
                     return new FireResult<TState, TTrigger>.Rejected(State, trigger);
-                case Rule<TState, TTrigger>.Ignore:
+                case Rule<TState, TTrigger>.Ignore or Rule<TState, TTrigger>.IgnoreAsync:
                     return new FireResult<TState, TTrigger>.Ignored(State, trigger);
                 case Rule<TState, TTrigger>.Permit(var destination, _):
                     transition = new(State, destination, trigger);
                     break;
-                case Rule<TState, TTrigger>.Dynamic(var destination, _):
-                    transition = new(State, destination(trigger), trigger);
+                case Rule<TState, TTrigger>.PermitAsync(var destination, _):
+                    transition = new(State, destination, trigger);
+                    break;
+                case Rule<TState, TTrigger>.Dynamic(var selector, _):
+                    transition = new(State, selector(trigger), trigger);
+                    break;
+                case Rule<TState, TTrigger>.DynamicAsync(var selector):
+                    transition = new(
+                        State, await selector(trigger, cancellationToken).ConfigureAwait(false), trigger);
                     break;
                 default:
                     throw new UnreachableException();
@@ -126,22 +135,76 @@ public sealed class StateMachine<TState, TTrigger>
             transition.Source, transition.Destination, transition.Trigger);
     }
 
-    /// <summary>True when firing <paramref name="trigger"/> now would cause a transition.</summary>
+    /// <summary>True when firing <paramref name="trigger"/> now would cause a transition.
+    /// Throws when resolution reaches an async rule; use <see cref="CanFireAsync"/> there.</summary>
     public bool CanFire(TTrigger trigger) =>
         FindRule(trigger) is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.Dynamic;
 
+    /// <summary>Like <see cref="CanFire"/>, but evaluates async guards — sequentially, in
+    /// configuration order, exactly as <see cref="FireAsync"/> would.</summary>
+    public async ValueTask<bool> CanFireAsync(TTrigger trigger, CancellationToken cancellationToken = default) =>
+        await FindRuleAsync(trigger, cancellationToken).ConfigureAwait(false)
+            is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.PermitAsync
+            or Rule<TState, TTrigger>.Dynamic or Rule<TState, TTrigger>.DynamicAsync;
+
     /// <summary>The triggers that would cause a transition from the current state right now
-    /// (guards are evaluated; ignored and rejected triggers are excluded).</summary>
+    /// (guards are evaluated; ignored and rejected triggers are excluded). Throws when any
+    /// trigger's resolution reaches an async rule; use
+    /// <see cref="GetPermittedTriggersAsync"/> there.</summary>
     public IReadOnlyList<TTrigger> PermittedTriggers =>
         _states.TryGetValue(State, out var configuration)
             ? [.. configuration.Rules.Keys.Where(CanFire)]
             : [];
 
-    private Rule<TState, TTrigger>? FindRule(TTrigger trigger) =>
-        _states.TryGetValue(State, out var configuration)
-            && configuration.Rules.TryGetValue(trigger, out var rules)
-            ? rules.FirstOrDefault(static rule => rule.Passes)
-            : null;
+    /// <summary>Like <see cref="PermittedTriggers"/>, but evaluates async guards.</summary>
+    public async ValueTask<IReadOnlyList<TTrigger>> GetPermittedTriggersAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!_states.TryGetValue(State, out var configuration))
+            return [];
+
+        List<TTrigger> permitted = [];
+        foreach (var trigger in configuration.Rules.Keys)
+            if (await CanFireAsync(trigger, cancellationToken).ConfigureAwait(false))
+                permitted.Add(trigger);
+        return permitted;
+    }
+
+    private Rule<TState, TTrigger>? FindRule(TTrigger trigger)
+    {
+        if (!_states.TryGetValue(State, out var configuration)
+            || !configuration.Rules.TryGetValue(trigger, out var rules))
+            return null;
+
+        foreach (var rule in rules)
+        {
+            // First-match still applies: an earlier passing sync rule wins without ever
+            // reaching an async one; reaching one means the answer needs an await.
+            if (rule.IsAsync)
+                throw new InvalidOperationException(
+                    $"Resolving trigger '{trigger}' in state '{State}' reached an async rule; " +
+                    "use FireAsync, CanFireAsync, or GetPermittedTriggersAsync.");
+            if (rule.Passes)
+                return rule;
+        }
+
+        return null;
+    }
+
+    private async ValueTask<Rule<TState, TTrigger>?> FindRuleAsync(
+        TTrigger trigger, CancellationToken cancellationToken)
+    {
+        if (!_states.TryGetValue(State, out var configuration)
+            || !configuration.Rules.TryGetValue(trigger, out var rules))
+            return null;
+
+        // Guards are awaited one at a time, so the first passing rule wins deterministically.
+        foreach (var rule in rules)
+            if (await rule.PassesAsync(cancellationToken).ConfigureAwait(false))
+                return rule;
+
+        return null;
+    }
 
     private void ThrowIfFiring()
     {

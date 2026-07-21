@@ -46,6 +46,39 @@ public sealed class StateConfiguration<TState, TTrigger>
     public StateConfiguration<TState, TTrigger> IgnoreIf(TTrigger trigger, Func<bool> guard) =>
         Add(trigger, new Rule<TState, TTrigger>.Ignore(guard));
 
+    /// <summary>Like <see cref="PermitIf"/>, but the guard is awaited. Only the async
+    /// members (<see cref="StateMachine{TState, TTrigger}.FireAsync"/> and friends) can
+    /// evaluate this rule — the sync ones throw when resolution reaches it.</summary>
+    public StateConfiguration<TState, TTrigger> PermitIfAsync(TTrigger trigger, TState destination, Func<Task<bool>> guard) =>
+        PermitIfAsync(trigger, destination, _ => guard());
+
+    /// <summary>Same as the other PermitIfAsync overload, with the firing
+    /// <see cref="CancellationToken"/> passed to the guard.</summary>
+    public StateConfiguration<TState, TTrigger> PermitIfAsync(TTrigger trigger, TState destination, Func<CancellationToken, Task<bool>> guard) =>
+        Add(trigger, new Rule<TState, TTrigger>.PermitAsync(destination, guard));
+
+    /// <summary>Like <see cref="PermitDynamic"/>, but the destination is awaited. Only the
+    /// async members (<see cref="StateMachine{TState, TTrigger}.FireAsync"/> and friends)
+    /// can evaluate this rule — the sync ones throw when resolution reaches it.</summary>
+    public StateConfiguration<TState, TTrigger> PermitDynamicAsync(TTrigger trigger, Func<TTrigger, Task<TState>> destination) =>
+        PermitDynamicAsync(trigger, (trig, _) => destination(trig));
+
+    /// <summary>Same as the other PermitDynamicAsync overload, with the firing
+    /// <see cref="CancellationToken"/> passed to the selector.</summary>
+    public StateConfiguration<TState, TTrigger> PermitDynamicAsync(TTrigger trigger, Func<TTrigger, CancellationToken, Task<TState>> destination) =>
+        Add(trigger, new Rule<TState, TTrigger>.DynamicAsync(destination));
+
+    /// <summary>Like <see cref="IgnoreIf"/>, but the guard is awaited. Only the async
+    /// members (<see cref="StateMachine{TState, TTrigger}.FireAsync"/> and friends) can
+    /// evaluate this rule — the sync ones throw when resolution reaches it.</summary>
+    public StateConfiguration<TState, TTrigger> IgnoreIfAsync(TTrigger trigger, Func<Task<bool>> guard) =>
+        IgnoreIfAsync(trigger, _ => guard());
+
+    /// <summary>Same as the other IgnoreIfAsync overload, with the firing
+    /// <see cref="CancellationToken"/> passed to the guard.</summary>
+    public StateConfiguration<TState, TTrigger> IgnoreIfAsync(TTrigger trigger, Func<CancellationToken, Task<bool>> guard) =>
+        Add(trigger, new Rule<TState, TTrigger>.IgnoreAsync(guard));
+
     /// <summary>Run <paramref name="action"/> after the machine enters this state.</summary>
     public StateConfiguration<TState, TTrigger> OnEntry(Action<Transition<TState, TTrigger>> action)
     {
