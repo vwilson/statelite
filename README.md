@@ -125,7 +125,7 @@ Per state, via `Configure`:
 | `PermitIf(trigger, destination, guard)` | Transition only when the guard passes. |
 | `PermitIfAsync(trigger, destination, guard)` | Awaited guard; only the async members evaluate it. |
 | `PermitDynamic(trigger, t => destination)` / `PermitDynamicIf` | Destination computed at fire time. |
-| `PermitDynamicAsync(trigger, t => destination)` | Destination awaited at fire time. |
+| `PermitDynamicAsync(trigger, t => destination)` / `PermitDynamicIfAsync` | Destination awaited at fire time. |
 | `Ignore(trigger)` / `IgnoreIf(trigger, guard)` | Accept the trigger, do nothing. |
 | `IgnoreIfAsync(trigger, guard)` | Accept and do nothing when the awaited guard passes. |
 | `OnEntry(action)` / `OnExit(action)` | Actions receive the `Transition` (source, destination, trigger). |
@@ -159,6 +159,6 @@ targets `net10.0` when built with the current stable SDK — so `dotnet build` a
 `dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
-dotnet test                                       # 42 tests
+dotnet test                                       # 43 tests
 dotnet run --project samples/Statelite.Sample     # demo
 ```

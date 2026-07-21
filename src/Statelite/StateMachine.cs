@@ -115,7 +115,7 @@ public sealed class StateMachine<TState, TTrigger>
                 case Rule<TState, TTrigger>.Dynamic(var selector, _):
                     transition = new(State, selector(trigger), trigger);
                     break;
-                case Rule<TState, TTrigger>.DynamicAsync(var selector):
+                case Rule<TState, TTrigger>.DynamicAsync(var selector, _):
                     transition = new(
                         State, await selector(trigger, cancellationToken).ConfigureAwait(false), trigger);
                     break;
@@ -241,13 +241,16 @@ public sealed class StateMachine<TState, TTrigger>
     private async ValueTask ExecuteAsync(
         Transition<TState, TTrigger> transition, CancellationToken cancellationToken)
     {
-        if (_states.TryGetValue(transition.Source, out var source))
+        var source = _states.GetValueOrDefault(transition.Source);
+        var destination = _states.GetValueOrDefault(transition.Destination);
+
+        if (source is not null)
             foreach (var exit in source.ExitActions)
                 await RunAsync(exit, transition, cancellationToken).ConfigureAwait(false);
 
         State = transition.Destination;
 
-        if (_states.TryGetValue(transition.Destination, out var destination))
+        if (destination is not null)
             foreach (var entry in destination.EntryActions)
                 await RunAsync(entry, transition, cancellationToken).ConfigureAwait(false);
     }

@@ -79,6 +79,28 @@ public class AsyncRuleTests
     }
 
     [Fact]
+    public async Task Guarded_dynamic_async_rule_falls_through_when_its_guard_fails()
+    {
+        var redirect = false;
+        var machine = new StateMachine<Door, Cmd>(Door.Closed);
+        machine.Configure(Door.Closed)
+            .PermitDynamicIfAsync(
+                Cmd.OpenIt,
+                async trigger => { await Task.Yield(); return trigger is Cmd.OpenIt ? Door.Locked : Door.Closed; },
+                async () => { await Task.Yield(); return redirect; })
+            .Permit(Cmd.OpenIt, Door.Open);
+
+        await machine.FireAsync(Cmd.OpenIt);
+        Assert.Equal(Door.Open, machine.State); // guard failed -> fell through to the Permit
+
+        redirect = true;
+        machine.Configure(Door.Open).Permit(Cmd.CloseIt, Door.Closed);
+        await machine.FireAsync(Cmd.CloseIt);
+        await machine.FireAsync(Cmd.OpenIt);
+        Assert.Equal(Door.Locked, machine.State); // guard passed -> awaited selector chose Locked
+    }
+
+    [Fact]
     public async Task Cancellation_token_flows_to_async_guards_and_selectors()
     {
         using var cts = new CancellationTokenSource();

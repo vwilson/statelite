@@ -26,8 +26,11 @@ internal abstract record Rule<TState, TTrigger>(Func<bool>? Guard)
     internal sealed record PermitAsync(TState Destination, Func<CancellationToken, Task<bool>> AsyncGuard)
         : Rule<TState, TTrigger>(Guard: null);
 
-    /// <summary>Transition to a destination awaited from the trigger at fire time.</summary>
-    internal sealed record DynamicAsync(Func<TTrigger, CancellationToken, Task<TState>> Destination)
+    /// <summary>Transition to a destination awaited from the trigger at fire time,
+    /// when the awaited guard (if any) passes.</summary>
+    internal sealed record DynamicAsync(
+        Func<TTrigger, CancellationToken, Task<TState>> Destination,
+        Func<CancellationToken, Task<bool>>? AsyncGuard)
         : Rule<TState, TTrigger>(Guard: null);
 
     /// <summary>Accept the trigger but do nothing, when the awaited guard passes.</summary>
@@ -44,7 +47,7 @@ internal abstract record Rule<TState, TTrigger>(Func<bool>? Guard)
     {
         PermitAsync(_, var guard) => new(guard(cancellationToken)),
         IgnoreAsync(var guard) => new(guard(cancellationToken)),
-        DynamicAsync => new(true),
+        DynamicAsync(_, var guard) => guard is null ? new(true) : new(guard(cancellationToken)),
         _ => new(Passes),
     };
 }

@@ -66,7 +66,18 @@ public sealed class StateConfiguration<TState, TTrigger>
     /// <summary>Same as the other PermitDynamicAsync overload, with the firing
     /// <see cref="CancellationToken"/> passed to the selector.</summary>
     public StateConfiguration<TState, TTrigger> PermitDynamicAsync(TTrigger trigger, Func<TTrigger, CancellationToken, Task<TState>> destination) =>
-        Add(trigger, new Rule<TState, TTrigger>.DynamicAsync(destination));
+        Add(trigger, new Rule<TState, TTrigger>.DynamicAsync(destination, AsyncGuard: null));
+
+    /// <summary>Like <see cref="PermitDynamicAsync(TTrigger, Func{TTrigger, Task{TState}})"/>,
+    /// but only when the awaited <paramref name="guard"/> passes — so it can fall through
+    /// to a later rule, matching <see cref="PermitDynamicIf"/> on the sync side.</summary>
+    public StateConfiguration<TState, TTrigger> PermitDynamicIfAsync(TTrigger trigger, Func<TTrigger, Task<TState>> destination, Func<Task<bool>> guard) =>
+        PermitDynamicIfAsync(trigger, (trig, _) => destination(trig), _ => guard());
+
+    /// <summary>Same as the other PermitDynamicIfAsync overload, with the firing
+    /// <see cref="CancellationToken"/> passed to the selector and the guard.</summary>
+    public StateConfiguration<TState, TTrigger> PermitDynamicIfAsync(TTrigger trigger, Func<TTrigger, CancellationToken, Task<TState>> destination, Func<CancellationToken, Task<bool>> guard) =>
+        Add(trigger, new Rule<TState, TTrigger>.DynamicAsync(destination, guard));
 
     /// <summary>Like <see cref="IgnoreIf"/>, but the guard is awaited. Only the async
     /// members (<see cref="StateMachine{TState, TTrigger}.FireAsync"/> and friends) can
