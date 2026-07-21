@@ -9,8 +9,14 @@ public sealed class StateConfiguration<TState, TTrigger>
     where TTrigger : notnull
 {
     internal Dictionary<TTrigger, List<Rule<TState, TTrigger>>> Rules { get; } = [];
-    internal List<Action<Transition<TState, TTrigger>>> EntryActions { get; } = [];
-    internal List<Action<Transition<TState, TTrigger>>> ExitActions { get; } = [];
+    internal List<TransitionAction<TState, TTrigger>> EntryActions { get; } = [];
+    internal List<TransitionAction<TState, TTrigger>> ExitActions { get; } = [];
+
+    /// <summary>True when any entry action must be awaited; the sync Fire fails fast then.</summary>
+    internal bool HasAsyncEntryActions { get; private set; }
+
+    /// <summary>True when any exit action must be awaited; the sync Fire fails fast then.</summary>
+    internal bool HasAsyncExitActions { get; private set; }
 
     internal StateConfiguration() { }
 
@@ -43,14 +49,44 @@ public sealed class StateConfiguration<TState, TTrigger>
     /// <summary>Run <paramref name="action"/> after the machine enters this state.</summary>
     public StateConfiguration<TState, TTrigger> OnEntry(Action<Transition<TState, TTrigger>> action)
     {
-        EntryActions.Add(action);
+        EntryActions.Add(new TransitionAction<TState, TTrigger>.Sync(action));
+        return this;
+    }
+
+    /// <summary>Await <paramref name="action"/> after the machine enters this state.
+    /// Only <see cref="StateMachine{TState, TTrigger}.FireAsync"/> can run it — the sync
+    /// <see cref="StateMachine{TState, TTrigger}.Fire"/> throws instead of blocking.</summary>
+    public StateConfiguration<TState, TTrigger> OnEntryAsync(Func<Transition<TState, TTrigger>, Task> action) =>
+        OnEntryAsync((transition, _) => action(transition));
+
+    /// <summary>Same as the other OnEntryAsync overload, with the firing
+    /// <see cref="CancellationToken"/> passed to the action.</summary>
+    public StateConfiguration<TState, TTrigger> OnEntryAsync(Func<Transition<TState, TTrigger>, CancellationToken, Task> action)
+    {
+        EntryActions.Add(new TransitionAction<TState, TTrigger>.Async(action));
+        HasAsyncEntryActions = true;
         return this;
     }
 
     /// <summary>Run <paramref name="action"/> before the machine leaves this state.</summary>
     public StateConfiguration<TState, TTrigger> OnExit(Action<Transition<TState, TTrigger>> action)
     {
-        ExitActions.Add(action);
+        ExitActions.Add(new TransitionAction<TState, TTrigger>.Sync(action));
+        return this;
+    }
+
+    /// <summary>Await <paramref name="action"/> before the machine leaves this state.
+    /// Only <see cref="StateMachine{TState, TTrigger}.FireAsync"/> can run it — the sync
+    /// <see cref="StateMachine{TState, TTrigger}.Fire"/> throws instead of blocking.</summary>
+    public StateConfiguration<TState, TTrigger> OnExitAsync(Func<Transition<TState, TTrigger>, Task> action) =>
+        OnExitAsync((transition, _) => action(transition));
+
+    /// <summary>Same as the other OnExitAsync overload, with the firing
+    /// <see cref="CancellationToken"/> passed to the action.</summary>
+    public StateConfiguration<TState, TTrigger> OnExitAsync(Func<Transition<TState, TTrigger>, CancellationToken, Task> action)
+    {
+        ExitActions.Add(new TransitionAction<TState, TTrigger>.Async(action));
+        HasAsyncExitActions = true;
         return this;
     }
 

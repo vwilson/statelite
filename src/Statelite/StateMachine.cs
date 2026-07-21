@@ -5,8 +5,9 @@ namespace Statelite;
 /// <summary>
 /// A minimal state machine. States and triggers are any equatable values —
 /// enums, records, or strings. Configure with <see cref="Configure"/>, drive with
-/// <see cref="Fire"/>, and pattern-match the returned <see cref="FireResult{TState, TTrigger}"/>.
-/// Not thread-safe; drive each instance from one thread at a time.
+/// <see cref="Fire"/> or <see cref="FireAsync"/>, and pattern-match the returned
+/// <see cref="FireResult{TState, TTrigger}"/>. Not thread-safe; drive each instance
+/// from one thread at a time, and await each <see cref="FireAsync"/> before firing again.
 /// </summary>
 public sealed class StateMachine<TState, TTrigger>
     where TState : notnull
@@ -20,7 +21,8 @@ public sealed class StateMachine<TState, TTrigger>
     /// <summary>The state the machine is currently in.</summary>
     public TState State { get; private set; }
 
-    /// <summary>Raised after every completed transition, including re-entries.</summary>
+    /// <summary>Raised after every completed transition, including re-entries — for
+    /// <see cref="FireAsync"/>, after every awaited entry action has finished.</summary>
     public event Action<Transition<TState, TTrigger>>? Transitioned;
 
     /// <summary>Gets (creating if needed) the configuration for <paramref name="state"/>.</summary>
@@ -35,13 +37,12 @@ public sealed class StateMachine<TState, TTrigger>
     /// Fires <paramref name="trigger"/> against the current state. Never throws for an
     /// unhandled trigger — inspect the returned union (or call
     /// <see cref="FireResult{TState, TTrigger}.EnsureTransitioned"/> when it should be impossible).
+    /// Throws <see cref="InvalidOperationException"/> — before any action has run — when the
+    /// transition would involve async entry/exit actions; use <see cref="FireAsync"/> there.
     /// </summary>
     public FireResult<TState, TTrigger> Fire(TTrigger trigger)
     {
-        if (_firing)
-            throw new InvalidOperationException(
-                "Fire cannot be called from a guard, dynamic destination, or entry/exit action; " +
-                "finish the current transition first (a Transitioned handler may fire).");
+        ThrowIfFiring();
 
         // The guard spans rule resolution too: a guard or dynamic-destination delegate that
         // fired reentrantly could move the machine while the outer trigger is still being
@@ -80,6 +81,51 @@ public sealed class StateMachine<TState, TTrigger>
             transition.Source, transition.Destination, transition.Trigger);
     }
 
+    /// <summary>
+    /// Like <see cref="Fire"/>, but awaits async entry/exit actions, interleaved with sync
+    /// ones in registration order. Must be awaited before the next fire — firing while a
+    /// previous <see cref="FireAsync"/> is still pending throws.
+    /// <paramref name="cancellationToken"/> is observed before anything runs and flows to
+    /// every async action registered with a token-accepting overload.
+    /// </summary>
+    public async ValueTask<FireResult<TState, TTrigger>> FireAsync(
+        TTrigger trigger, CancellationToken cancellationToken = default)
+    {
+        ThrowIfFiring();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Transition<TState, TTrigger> transition;
+        _firing = true;
+        try
+        {
+            switch (FindRule(trigger))
+            {
+                case null:
+                    return new FireResult<TState, TTrigger>.Rejected(State, trigger);
+                case Rule<TState, TTrigger>.Ignore:
+                    return new FireResult<TState, TTrigger>.Ignored(State, trigger);
+                case Rule<TState, TTrigger>.Permit(var destination, _):
+                    transition = new(State, destination, trigger);
+                    break;
+                case Rule<TState, TTrigger>.Dynamic(var destination, _):
+                    transition = new(State, destination(trigger), trigger);
+                    break;
+                default:
+                    throw new UnreachableException();
+            }
+
+            await ExecuteAsync(transition, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _firing = false;
+        }
+
+        Transitioned?.Invoke(transition);
+        return new FireResult<TState, TTrigger>.Transitioned(
+            transition.Source, transition.Destination, transition.Trigger);
+    }
+
     /// <summary>True when firing <paramref name="trigger"/> now would cause a transition.</summary>
     public bool CanFire(TTrigger trigger) =>
         FindRule(trigger) is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.Dynamic;
@@ -97,16 +143,75 @@ public sealed class StateMachine<TState, TTrigger>
             ? rules.FirstOrDefault(static rule => rule.Passes)
             : null;
 
+    private void ThrowIfFiring()
+    {
+        if (_firing)
+            throw new InvalidOperationException(
+                "Already firing — a guard, dynamic destination, or entry/exit action cannot " +
+                "fire, and a pending FireAsync must complete before the next fire (a " +
+                "Transitioned handler may fire, since the transition is finished by then).");
+    }
+
     private void Execute(Transition<TState, TTrigger> transition)
+    {
+        var source = _states.GetValueOrDefault(transition.Source);
+        var destination = _states.GetValueOrDefault(transition.Destination);
+
+        // Fail fast before anything runs: a sync fire must not stop half-way through a
+        // transition whose remaining actions can only be awaited.
+        if (source?.HasAsyncExitActions is true || destination?.HasAsyncEntryActions is true)
+            throw new InvalidOperationException(
+                $"Transition '{transition.Source}' -> '{transition.Destination}' involves " +
+                "async entry/exit actions; use FireAsync.");
+
+        if (source is not null)
+            foreach (var exit in source.ExitActions)
+                Run(exit, transition);
+
+        State = transition.Destination;
+
+        if (destination is not null)
+            foreach (var entry in destination.EntryActions)
+                Run(entry, transition);
+    }
+
+    private async ValueTask ExecuteAsync(
+        Transition<TState, TTrigger> transition, CancellationToken cancellationToken)
     {
         if (_states.TryGetValue(transition.Source, out var source))
             foreach (var exit in source.ExitActions)
-                exit(transition);
+                await RunAsync(exit, transition, cancellationToken).ConfigureAwait(false);
 
         State = transition.Destination;
 
         if (_states.TryGetValue(transition.Destination, out var destination))
             foreach (var entry in destination.EntryActions)
-                entry(transition);
+                await RunAsync(entry, transition, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void Run(
+        TransitionAction<TState, TTrigger> action, Transition<TState, TTrigger> transition)
+    {
+        if (action is not TransitionAction<TState, TTrigger>.Sync(var act))
+            throw new UnreachableException(); // Execute fails fast on async actions
+        act(transition);
+    }
+
+    private static async ValueTask RunAsync(
+        TransitionAction<TState, TTrigger> action,
+        Transition<TState, TTrigger> transition,
+        CancellationToken cancellationToken)
+    {
+        switch (action)
+        {
+            case TransitionAction<TState, TTrigger>.Sync(var act):
+                act(transition);
+                break;
+            case TransitionAction<TState, TTrigger>.Async(var act):
+                await act(transition, cancellationToken).ConfigureAwait(false);
+                break;
+            default:
+                throw new UnreachableException();
+        }
     }
 }
