@@ -93,8 +93,9 @@ and you *want* an exception.
 Compared to Stateless: no hierarchical states/substates, no async actions, no
 parameterized-trigger classes (put data in your trigger records and pattern-match it,
 or use `PermitDynamic`), no export-to-DOT, no internal transitions, no reentrant
-queueing (firing from inside an entry/exit action throws instead). Machines are not
-thread-safe; drive each instance from one thread at a time.
+queueing (firing from inside a guard, dynamic destination, or entry/exit action throws
+instead — a `Transitioned` event handler *may* fire, since the transition is complete
+by then). Machines are not thread-safe; drive each instance from one thread at a time.
 
 ## Building
 
@@ -104,6 +105,6 @@ targets `net10.0` when built with the current stable SDK — so `dotnet build` a
 `dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
-dotnet test                                       # 15 tests
+dotnet test                                       # 18 tests
 dotnet run --project samples/Statelite.Sample     # demo
 ```

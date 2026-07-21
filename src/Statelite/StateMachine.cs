@@ -40,18 +40,44 @@ public sealed class StateMachine<TState, TTrigger>
     {
         if (_firing)
             throw new InvalidOperationException(
-                "Fire cannot be called from an entry/exit action; finish the current transition first.");
+                "Fire cannot be called from a guard, dynamic destination, or entry/exit action; " +
+                "finish the current transition first (a Transitioned handler may fire).");
 
-        return FindRule(trigger) switch
+        // The guard spans rule resolution too: a guard or dynamic-destination delegate that
+        // fired reentrantly could move the machine while the outer trigger is still being
+        // resolved against the old state.
+        Transition<TState, TTrigger> transition;
+        _firing = true;
+        try
         {
-            null => new FireResult<TState, TTrigger>.Rejected(State, trigger),
-            Rule<TState, TTrigger>.Ignore => new FireResult<TState, TTrigger>.Ignored(State, trigger),
-            Rule<TState, TTrigger>.Permit(var destination, _) =>
-                Execute(new(State, destination, trigger)),
-            Rule<TState, TTrigger>.Dynamic(var destination, _) =>
-                Execute(new(State, destination(trigger), trigger)),
-            _ => throw new UnreachableException(),
-        };
+            switch (FindRule(trigger))
+            {
+                case null:
+                    return new FireResult<TState, TTrigger>.Rejected(State, trigger);
+                case Rule<TState, TTrigger>.Ignore:
+                    return new FireResult<TState, TTrigger>.Ignored(State, trigger);
+                case Rule<TState, TTrigger>.Permit(var destination, _):
+                    transition = new(State, destination, trigger);
+                    break;
+                case Rule<TState, TTrigger>.Dynamic(var destination, _):
+                    transition = new(State, destination(trigger), trigger);
+                    break;
+                default:
+                    throw new UnreachableException();
+            }
+
+            Execute(transition);
+        }
+        finally
+        {
+            _firing = false;
+        }
+
+        // Raised after the guard is released: the transition is complete, so a
+        // subscriber may chain a follow-up Fire.
+        Transitioned?.Invoke(transition);
+        return new FireResult<TState, TTrigger>.Transitioned(
+            transition.Source, transition.Destination, transition.Trigger);
     }
 
     /// <summary>True when firing <paramref name="trigger"/> now would cause a transition.</summary>
@@ -71,28 +97,16 @@ public sealed class StateMachine<TState, TTrigger>
             ? rules.FirstOrDefault(static rule => rule.Passes)
             : null;
 
-    private FireResult<TState, TTrigger>.Transitioned Execute(Transition<TState, TTrigger> transition)
+    private void Execute(Transition<TState, TTrigger> transition)
     {
-        _firing = true;
-        try
-        {
-            if (_states.TryGetValue(transition.Source, out var source))
-                foreach (var exit in source.ExitActions)
-                    exit(transition);
+        if (_states.TryGetValue(transition.Source, out var source))
+            foreach (var exit in source.ExitActions)
+                exit(transition);
 
-            State = transition.Destination;
+        State = transition.Destination;
 
-            if (_states.TryGetValue(transition.Destination, out var destination))
-                foreach (var entry in destination.EntryActions)
-                    entry(transition);
-
-            Transitioned?.Invoke(transition);
-        }
-        finally
-        {
-            _firing = false;
-        }
-
-        return new(transition.Source, transition.Destination, transition.Trigger);
+        if (_states.TryGetValue(transition.Destination, out var destination))
+            foreach (var entry in destination.EntryActions)
+                entry(transition);
     }
 }

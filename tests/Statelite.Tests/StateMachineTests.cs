@@ -181,6 +181,61 @@ public class StateMachineTests
     }
 
     [Fact]
+    public void Firing_from_a_guard_throws_and_leaves_state_unchanged()
+    {
+        StateMachine<Door, Cmd> machine = new(Door.Closed);
+        machine.Configure(Door.Closed)
+            .PermitIf(Cmd.OpenIt, Door.Open, () =>
+            {
+                machine.Fire(Cmd.Knock);
+                return true;
+            })
+            .Permit(Cmd.Knock, Door.Locked);
+
+        Assert.Throws<InvalidOperationException>(() => machine.Fire(Cmd.OpenIt));
+        Assert.Equal(Door.Closed, machine.State);
+    }
+
+    [Fact]
+    public void Firing_from_a_dynamic_destination_selector_throws()
+    {
+        StateMachine<Door, Cmd> machine = new(Door.Closed);
+        machine.Configure(Door.Closed)
+            .PermitDynamic(Cmd.OpenIt, _ =>
+            {
+                machine.Fire(Cmd.Knock);
+                return Door.Open;
+            })
+            .Permit(Cmd.Knock, Door.Locked);
+
+        Assert.Throws<InvalidOperationException>(() => machine.Fire(Cmd.OpenIt));
+        Assert.Equal(Door.Closed, machine.State);
+    }
+
+    [Fact]
+    public void Transitioned_handler_can_chain_a_follow_up_fire()
+    {
+        var machine = new StateMachine<Door, Cmd>(Door.Closed);
+        machine.Configure(Door.Closed).Permit(Cmd.OpenIt, Door.Open);
+        machine.Configure(Door.Open).Permit(Cmd.CloseIt, Door.Closed);
+
+        var raised = new List<Door>();
+        machine.Transitioned += t =>
+        {
+            raised.Add(t.Destination);
+            if (t.Destination == Door.Open)
+                machine.Fire(Cmd.CloseIt);
+        };
+
+        var result = machine.Fire(Cmd.OpenIt);
+
+        // The outer result describes the first transition; the chained one already ran.
+        Assert.Equal(new Result.Transitioned(Door.Closed, Door.Open, Cmd.OpenIt), result);
+        Assert.Equal(Door.Closed, machine.State);
+        Assert.Equal([Door.Open, Door.Closed], raised);
+    }
+
+    [Fact]
     public void EnsureTransitioned_returns_the_case_or_throws()
     {
         var machine = CreateDoor();
