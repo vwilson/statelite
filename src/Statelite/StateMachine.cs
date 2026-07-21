@@ -136,20 +136,47 @@ public sealed class StateMachine<TState, TTrigger>
     }
 
     /// <summary>True when firing <paramref name="trigger"/> now would cause a transition.
-    /// Throws when resolution reaches an async rule; use <see cref="CanFireAsync"/> there.</summary>
-    public bool CanFire(TTrigger trigger) =>
-        FindRule(trigger) is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.Dynamic;
+    /// Throws when resolution reaches an async rule; use <see cref="CanFireAsync"/> there.
+    /// Also guarded against reentrancy like <see cref="Fire"/>: a guard that fires while
+    /// this query is resolving would otherwise race a stale rule snapshot against a
+    /// machine that already moved.</summary>
+    public bool CanFire(TTrigger trigger)
+    {
+        ThrowIfFiring();
+        _firing = true;
+        try
+        {
+            return FindRule(trigger) is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.Dynamic;
+        }
+        finally
+        {
+            _firing = false;
+        }
+    }
 
     /// <summary>Like <see cref="CanFire"/>, but evaluates async guards — sequentially, in
-    /// configuration order, exactly as <see cref="FireAsync"/> would.</summary>
-    public async ValueTask<bool> CanFireAsync(TTrigger trigger, CancellationToken cancellationToken = default) =>
-        await FindRuleAsync(trigger, cancellationToken).ConfigureAwait(false)
-            is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.PermitAsync
-            or Rule<TState, TTrigger>.Dynamic or Rule<TState, TTrigger>.DynamicAsync;
+    /// configuration order, exactly as <see cref="FireAsync"/> would. Same reentrancy
+    /// guard as <see cref="FireAsync"/>: a guard that fires while this query awaits
+    /// another guard throws instead of corrupting the in-flight resolution.</summary>
+    public async ValueTask<bool> CanFireAsync(TTrigger trigger, CancellationToken cancellationToken = default)
+    {
+        ThrowIfFiring();
+        _firing = true;
+        try
+        {
+            return await FindRuleAsync(trigger, cancellationToken).ConfigureAwait(false)
+                is Rule<TState, TTrigger>.Permit or Rule<TState, TTrigger>.PermitAsync
+                or Rule<TState, TTrigger>.Dynamic or Rule<TState, TTrigger>.DynamicAsync;
+        }
+        finally
+        {
+            _firing = false;
+        }
+    }
 
     /// <summary>The triggers that would cause a transition from the current state right now
     /// (guards are evaluated; ignored and rejected triggers are excluded). Throws when any
-    /// trigger's resolution reaches an async rule; use
+    /// trigger's resolution reaches an async rule, or reentrantly while a guard fires; use
     /// <see cref="GetPermittedTriggersAsync"/> there.</summary>
     public IReadOnlyList<TTrigger> PermittedTriggers =>
         _states.TryGetValue(State, out var configuration)
@@ -210,9 +237,10 @@ public sealed class StateMachine<TState, TTrigger>
     {
         if (_firing)
             throw new InvalidOperationException(
-                "Already firing — a guard, dynamic destination, or entry/exit action cannot " +
-                "fire, and a pending FireAsync must complete before the next fire (a " +
-                "Transitioned handler may fire, since the transition is finished by then).");
+                "A trigger is already being resolved on this machine — a guard, dynamic " +
+                "destination, or entry/exit action cannot fire or query, and a pending " +
+                "FireAsync must complete before the next fire or query (a Transitioned " +
+                "handler may fire, since the transition is finished by then).");
     }
 
     private void Execute(Transition<TState, TTrigger> transition)

@@ -88,6 +88,10 @@ var result = await door.FireAsync(Cmd.Lock, cancellationToken);  // same FireRes
 - A `FireAsync` must be awaited before the next fire — any fire that overlaps a
   pending one throws, and firing from inside an async guard, selector, or
   action throws too: the reentrancy guard covers the whole awaited execution.
+- The reentrancy guard covers queries as well as fires: `CanFire`, `CanFireAsync`,
+  `PermittedTriggers`, and `GetPermittedTriggersAsync` all throw if a guard fires
+  reentrantly while they're resolving, rather than answering against a stale rule
+  snapshot from before the machine moved.
 
 ### What the sync members do on async configurations
 
@@ -98,6 +102,10 @@ than blocking or silently skipping:
 |---|---|
 | `Fire` | Throws when rule resolution reaches an async rule, or when the transition's source/destination has async exit/entry actions — before any action has run. |
 | `CanFire` / `PermittedTriggers` | Throw when resolution reaches an async rule; use `CanFireAsync` / `GetPermittedTriggersAsync`. |
+
+All four also throw if called while another fire or query is already resolving on the
+same machine — the same reentrancy rule `Fire`/`FireAsync` apply to themselves, extended
+to queries so a guard can't reentrantly fire out from under one that's mid-resolution.
 
 "Reaches" preserves first-match: when an earlier sync rule already passes, the
 sync members still answer even with async rules configured behind it.
@@ -159,6 +167,6 @@ targets `net10.0` when built with the current stable SDK — so `dotnet build` a
 `dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
-dotnet test                                       # 43 tests
+dotnet test                                       # 46 tests
 dotnet run --project samples/Statelite.Sample     # demo
 ```

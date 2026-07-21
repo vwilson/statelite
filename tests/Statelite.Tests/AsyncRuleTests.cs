@@ -173,6 +173,42 @@ public class AsyncRuleTests
     }
 
     [Fact]
+    public async Task CanFireAsync_from_a_guard_that_reentrantly_fires_throws_and_leaves_state_unchanged()
+    {
+        var machine = new StateMachine<Door, Cmd>(Door.Closed);
+        machine.Configure(Door.Closed)
+            .PermitIfAsync(Cmd.OpenIt, Door.Open, async () =>
+            {
+                await machine.FireAsync(Cmd.Knock);
+                return true;
+            })
+            .Permit(Cmd.Knock, Door.Locked);
+
+        // Without the reentrancy guard, a stale rule snapshot captured before the
+        // reentrant fire would let CanFireAsync answer against a machine that already
+        // moved out from under it (the bug GetPermittedTriggersAsync would inherit too).
+        await Assert.ThrowsAsync<InvalidOperationException>(() => machine.CanFireAsync(Cmd.OpenIt).AsTask());
+        Assert.Equal(Door.Closed, machine.State);
+    }
+
+    [Fact]
+    public async Task GetPermittedTriggersAsync_from_a_guard_that_reentrantly_fires_throws()
+    {
+        var machine = new StateMachine<Door, Cmd>(Door.Closed);
+        machine.Configure(Door.Closed)
+            .PermitIfAsync(Cmd.OpenIt, Door.Open, async () =>
+            {
+                await machine.FireAsync(Cmd.Knock);
+                return true;
+            })
+            .Permit(Cmd.Knock, Door.Locked);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => machine.GetPermittedTriggersAsync().AsTask());
+        Assert.Equal(Door.Closed, machine.State);
+    }
+
+    [Fact]
     public async Task Reentrant_fire_from_an_async_guard_throws()
     {
         var machine = new StateMachine<Door, Cmd>(Door.Closed);
