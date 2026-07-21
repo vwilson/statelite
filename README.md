@@ -2,7 +2,7 @@
 
 A minimal, pattern-matching-first state machine engine for .NET. Inspired by
 [Stateless](https://github.com/dotnet-state-machine/stateless), but deliberately
-lighter: ~5 small files, no dependencies, no exceptions for unhandled triggers,
+lighter: ~6 small files, no dependencies, no exceptions for unhandled triggers,
 and results you consume with `switch` expressions instead of callbacks.
 
 ## Quick start
@@ -59,6 +59,49 @@ machine.Configure(new Conn.Idle()).Permit(Net.Connect, new Conn.Connected("srv1"
 var host = machine.State switch { Conn.Connected(var h) => h, _ => "none" };
 ```
 
+## Async support
+
+Entry/exit actions, guards, and dynamic destinations all have awaited
+counterparts, driven by `FireAsync`:
+
+```csharp
+door.Configure(DoorState.Open)
+    .OnEntryAsync((t, ct) => repo.SaveAsync(t.Destination, ct))
+    .PermitIfAsync(Cmd.Lock, DoorState.Locked, () => keys.AvailableAsync());
+
+var result = await door.FireAsync(Cmd.Lock, cancellationToken);  // same FireResult union
+```
+
+- `FireAsync` returns `ValueTask<FireResult<...>>` — the same closed union as
+  `Fire`. Async changes how a transition *runs*, not the outcome model.
+- Sync and async actions live in one list and run in registration order; each
+  async action is awaited before the next action starts.
+- Rules stay first-match, and async guards are awaited sequentially in
+  configuration order — so a guarded async `Ignore` still falls through to a
+  `Permit` deterministically.
+- The `CancellationToken` given to `FireAsync` flows to every async guard,
+  destination selector, and action registered with a token-accepting overload.
+  Cancellation surfaces as `OperationCanceledException`; if it happens
+  mid-transition the machine stays wherever the completed actions left it
+  (still the source state during exits, the destination during entries).
+- `Transitioned` is raised only after every awaited entry action has completed.
+- A `FireAsync` must be awaited before the next fire — any fire that overlaps a
+  pending one throws, and firing from inside an async guard, selector, or
+  action throws too: the reentrancy guard covers the whole awaited execution.
+
+### What the sync members do on async configurations
+
+Every sync member is explicit — it throws `InvalidOperationException` rather
+than blocking or silently skipping:
+
+| Member | Behavior with async configuration |
+|---|---|
+| `Fire` | Throws when rule resolution reaches an async rule, or when the transition's source/destination has async exit/entry actions — before any action has run. |
+| `CanFire` / `PermittedTriggers` | Throw when resolution reaches an async rule; use `CanFireAsync` / `GetPermittedTriggersAsync`. |
+
+"Reaches" preserves first-match: when an earlier sync rule already passes, the
+sync members still answer even with async rules configured behind it.
+
 ## API surface
 
 That's the whole thing:
@@ -68,9 +111,11 @@ That's the whole thing:
 | `new StateMachine<TState, TTrigger>(initial)` | Create a machine in `initial`. |
 | `Configure(state)` | Fluent per-state configuration (below). |
 | `Fire(trigger)` | Fire a trigger; returns the `FireResult` union. |
+| `FireAsync(trigger, ct)` | Awaited fire; evaluates async rules and awaits async actions. Same union. |
 | `CanFire(trigger)` / `PermittedTriggers` | Would firing transition right now? Guards are evaluated. |
+| `CanFireAsync(trigger, ct)` / `GetPermittedTriggersAsync(ct)` | Async counterparts; async guards awaited sequentially. |
 | `State` | Current state. |
-| `Transitioned` (event) | Raised after every completed transition. |
+| `Transitioned` (event) | Raised after every completed transition (after awaited entry actions). |
 
 Per state, via `Configure`:
 
@@ -78,24 +123,33 @@ Per state, via `Configure`:
 |---|---|
 | `Permit(trigger, destination)` | Transition; permitting the same state re-enters it (exit + entry run). |
 | `PermitIf(trigger, destination, guard)` | Transition only when the guard passes. |
+| `PermitIfAsync(trigger, destination, guard)` | Awaited guard; only the async members evaluate it. |
 | `PermitDynamic(trigger, t => destination)` / `PermitDynamicIf` | Destination computed at fire time. |
+| `PermitDynamicAsync(trigger, t => destination)` | Destination awaited at fire time. |
 | `Ignore(trigger)` / `IgnoreIf(trigger, guard)` | Accept the trigger, do nothing. |
+| `IgnoreIfAsync(trigger, guard)` | Accept and do nothing when the awaited guard passes. |
 | `OnEntry(action)` / `OnExit(action)` | Actions receive the `Transition` (source, destination, trigger). |
+| `OnEntryAsync(action)` / `OnExitAsync(action)` | Awaited actions; only `FireAsync` runs them. |
+
+Every `*Async` configuration method has an overload whose delegate also receives the
+firing `CancellationToken`.
 
 Rules for the same trigger are evaluated in configuration order; the first whose guard
 passes wins — so a guarded `Ignore` can fall through to a `Permit`. Order of a
-transition: source `OnExit` → state change → destination `OnEntry` → `Transitioned` event.
+transition: source `OnExit` → state change → destination `OnEntry` → `Transitioned`
+event (identical for `FireAsync`, with the async steps awaited along the way).
 Call `EnsureTransitioned()` on a result when an unhandled trigger is a programming error
 and you *want* an exception.
 
 ## What was left out (on purpose)
 
-Compared to Stateless: no hierarchical states/substates, no async actions, no
+Compared to Stateless: no hierarchical states/substates, no
 parameterized-trigger classes (put data in your trigger records and pattern-match it,
 or use `PermitDynamic`), no export-to-DOT, no internal transitions, no reentrant
 queueing (firing from inside a guard, dynamic destination, or entry/exit action throws
 instead — a `Transitioned` event handler *may* fire, since the transition is complete
-by then). Machines are not thread-safe; drive each instance from one thread at a time.
+by then). Machines are not thread-safe; drive each instance from one thread at a time,
+and await each `FireAsync` before the next fire.
 
 ## Building
 
@@ -105,6 +159,6 @@ targets `net10.0` when built with the current stable SDK — so `dotnet build` a
 `dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
-dotnet test                                       # 18 tests
+dotnet test                                       # 42 tests
 dotnet run --project samples/Statelite.Sample     # demo
 ```
