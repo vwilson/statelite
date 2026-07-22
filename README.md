@@ -8,8 +8,11 @@ and results you consume with `switch` expressions instead of callbacks.
 ## Quick start
 
 ```csharp
+using System.Diagnostics;
 using Statelite;
 using Result = Statelite.FireResult<Phone, Call>;
+
+var connected = false;
 
 var phone = new StateMachine<Phone, Call>(Phone.OffHook);
 
@@ -17,8 +20,13 @@ phone.Configure(Phone.OffHook)
     .Permit(Call.Dialed, Phone.Ringing)
     .Ignore(Call.HungUp);
 
+phone.Configure(Phone.Ringing)
+    .Permit(Call.Answered, Phone.Connected)
+    .Permit(Call.HungUp, Phone.OffHook);
+
 phone.Configure(Phone.Connected)
-    .OnEntry(t => Console.WriteLine($"connected via {t.Trigger}"))
+    .OnEntry(t => { connected = true; Console.WriteLine($"connected via {t.Trigger}"); })
+    .OnExit(_ => connected = false)
     .PermitIf(Call.PutOnHold, Phone.OnHold, () => connected)
     .Permit(Call.HungUp, Phone.OffHook);
 
@@ -28,6 +36,7 @@ var message = phone.Fire(Call.Dialed) switch
     Result.Transitioned(var from, var to, _) => $"{from} -> {to}",
     Result.Ignored(var state, var trigger)   => $"{trigger} ignored in {state}",
     Result.Rejected(var state, var trigger)  => $"{trigger} not allowed in {state}",
+    _ => throw new UnreachableException(), // silences CS8509; see below
 };
 ```
 
@@ -84,6 +93,9 @@ var result = await door.FireAsync(Cmd.Lock, cancellationToken);  // same FireRes
   Cancellation surfaces as `OperationCanceledException`; if it happens
   mid-transition the machine stays wherever the completed actions left it
   (still the source state during exits, the destination during entries).
+  An action that *throws* behaves the same way: the exception propagates,
+  the machine stays where the completed actions left it, and it remains
+  usable for the next fire.
 - `Transitioned` is raised only after every awaited entry action has completed.
 - A `FireAsync` must be awaited before the next fire — any fire that overlaps a
   pending one throws, and firing from inside an async guard, selector, or
@@ -157,7 +169,9 @@ or use `PermitDynamic`), no export-to-DOT, no internal transitions, no reentrant
 queueing (firing from inside a guard, dynamic destination, or entry/exit action throws
 instead — a `Transitioned` event handler *may* fire, since the transition is complete
 by then). Machines are not thread-safe; drive each instance from one thread at a time,
-and await each `FireAsync` before the next fire.
+and await each `FireAsync` before the next fire. Reconfiguring a machine (calling
+`Configure` to add rules or actions) while a fire is in flight is likewise
+unsupported — build the whole configuration up front.
 
 ## Building
 
@@ -167,6 +181,10 @@ targets `net10.0` when built with the current stable SDK — so `dotnet build` a
 `dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
-dotnet test                                       # 46 tests
+dotnet test                                       # 48 tests
 dotnet run --project samples/Statelite.Sample     # demo
 ```
+
+## License
+
+[MIT](LICENSE).
