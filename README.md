@@ -176,10 +176,9 @@ unsupported — build the whole configuration up front.
 ## Building
 
 Projects target `net11.0` with `<LangVersion>preview</LangVersion>`. Because the
-.NET 11 SDK is still in preview, the shared `Directory.Build.props` carries a
-one-line fallback that targets `net10.0` when built with the current stable SDK —
-so `dotnet build` and `dotnet test` work on either. The fallback is meant to be
-deleted once .NET 11 ships.
+.NET 11 SDK is still in preview, each `.csproj` carries a one-line fallback that
+targets `net10.0` when built with the current stable SDK — so `dotnet build` and
+`dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
 dotnet test                                       # 48 tests
