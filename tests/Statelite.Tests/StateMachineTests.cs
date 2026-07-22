@@ -197,6 +197,24 @@ public class StateMachineTests
     }
 
     [Fact]
+    public void CanFire_from_a_guard_that_reentrantly_fires_throws_and_leaves_state_unchanged()
+    {
+        StateMachine<Door, Cmd> machine = new(Door.Closed);
+        machine.Configure(Door.Closed)
+            .PermitIf(Cmd.OpenIt, Door.Open, () =>
+            {
+                machine.Fire(Cmd.Knock);
+                return true;
+            })
+            .Permit(Cmd.Knock, Door.Locked);
+
+        // A stale rule snapshot from before the reentrant fire would otherwise let
+        // CanFire answer against a machine that has already moved out from under it.
+        Assert.Throws<InvalidOperationException>(() => machine.CanFire(Cmd.OpenIt));
+        Assert.Equal(Door.Closed, machine.State);
+    }
+
+    [Fact]
     public void Firing_from_a_dynamic_destination_selector_throws()
     {
         StateMachine<Door, Cmd> machine = new(Door.Closed);
