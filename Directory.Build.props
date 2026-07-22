@@ -1,0 +1,13 @@
+<Project>
+
+  <!-- Shared by every project in the repo; per-project files only add what differs. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <!-- Fallback so the repo also builds on the current stable SDK; remove once .NET 11 ships. -->
+    <TargetFramework Condition="$([MSBuild]::VersionLessThan('$(NETCoreSdkVersion)', '11.0'))">net10.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

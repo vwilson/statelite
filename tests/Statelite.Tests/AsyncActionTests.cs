@@ -134,6 +134,18 @@ public class AsyncActionTests
     }
 
     [Fact]
+    public async Task GetPermittedTriggersAsync_from_an_async_entry_action_throws_even_when_the_new_state_has_no_rules()
+    {
+        var machine = new StateMachine<Door, Cmd>(Door.Closed);
+        machine.Configure(Door.Closed).Permit(Cmd.OpenIt, Door.Open);
+        // Door.Open has an entry action but no rules — the query must still hit the
+        // reentrancy guard instead of quietly answering [] mid-transition.
+        machine.Configure(Door.Open).OnEntryAsync(async _ => await machine.GetPermittedTriggersAsync());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => machine.FireAsync(Cmd.OpenIt).AsTask());
+    }
+
+    [Fact]
     public async Task Overlapping_fire_while_FireAsync_is_pending_throws()
     {
         var gate = new TaskCompletionSource();

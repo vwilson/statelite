@@ -231,6 +231,18 @@ public class StateMachineTests
     }
 
     [Fact]
+    public void PermittedTriggers_from_an_entry_action_throws_even_when_the_new_state_has_no_rules()
+    {
+        var machine = new StateMachine<Door, Cmd>(Door.Closed);
+        machine.Configure(Door.Closed).Permit(Cmd.OpenIt, Door.Open);
+        // Door.Open has an entry action but no rules — the query must still hit the
+        // reentrancy guard instead of quietly answering [] mid-transition.
+        machine.Configure(Door.Open).OnEntry(t => _ = machine.PermittedTriggers);
+
+        Assert.Throws<InvalidOperationException>(() => machine.Fire(Cmd.OpenIt));
+    }
+
+    [Fact]
     public void Transitioned_handler_can_chain_a_follow_up_fire()
     {
         var machine = new StateMachine<Door, Cmd>(Door.Closed);

@@ -178,15 +178,24 @@ public sealed class StateMachine<TState, TTrigger>
     /// (guards are evaluated; ignored and rejected triggers are excluded). Throws when any
     /// trigger's resolution reaches an async rule, or reentrantly while a guard fires; use
     /// <see cref="GetPermittedTriggersAsync"/> there.</summary>
-    public IReadOnlyList<TTrigger> PermittedTriggers =>
-        _states.TryGetValue(State, out var configuration)
-            ? [.. configuration.Rules.Keys.Where(CanFire)]
-            : [];
+    public IReadOnlyList<TTrigger> PermittedTriggers
+    {
+        get
+        {
+            // Guarded even when the current state has no rules, so the answer is
+            // consistent whether or not any per-trigger CanFire call gets to throw.
+            ThrowIfFiring();
+            return _states.TryGetValue(State, out var configuration)
+                ? [.. configuration.Rules.Keys.Where(CanFire)]
+                : [];
+        }
+    }
 
     /// <summary>Like <see cref="PermittedTriggers"/>, but evaluates async guards.</summary>
     public async ValueTask<IReadOnlyList<TTrigger>> GetPermittedTriggersAsync(
         CancellationToken cancellationToken = default)
     {
+        ThrowIfFiring();
         if (!_states.TryGetValue(State, out var configuration))
             return [];
 
