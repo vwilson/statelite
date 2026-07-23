@@ -10,37 +10,37 @@ and results you consume with `switch` expressions instead of callbacks.
 ```csharp
 using System.Diagnostics;
 using Statelite;
-using Result = Statelite.FireResult<Phone, Call>;
+using Result = Statelite.FireResult<GateState, GateTrigger>;
 
-var connected = false;
+var gate = new StateMachine<GateState, GateTrigger>(GateState.Locked);
 
-var phone = new StateMachine<Phone, Call>(Phone.OffHook);
+gate.Configure(GateState.Locked)
+    .Permit(GateTrigger.Coin, GateState.Unlocked);
 
-phone.Configure(Phone.OffHook)
-    .Permit(Call.Dialed, Phone.Ringing)
-    .Ignore(Call.HungUp);
+gate.Configure(GateState.Unlocked)
+    .Ignore(GateTrigger.Coin)
+    .Permit(GateTrigger.Pass, GateState.Locked);
 
-phone.Configure(Phone.Ringing)
-    .Permit(Call.Answered, Phone.Connected)
-    .Permit(Call.HungUp, Phone.OffHook);
-
-phone.Configure(Phone.Connected)
-    .OnEntry(t => { connected = true; Console.WriteLine($"connected via {t.Trigger}"); })
-    .OnExit(_ => connected = false)
-    .PermitIf(Call.PutOnHold, Phone.OnHold, () => connected)
-    .Permit(Call.HungUp, Phone.OffHook);
-
-// Fire never throws for an unhandled trigger — it returns a closed union.
-var message = phone.Fire(Call.Dialed) switch
+// Fire returns a result for every trigger, including unhandled ones.
+var message = gate.Fire(GateTrigger.Pass) switch
 {
     Result.Transitioned(var from, var to, _) => $"{from} -> {to}",
     Result.Ignored(var state, var trigger)   => $"{trigger} ignored in {state}",
     Result.Rejected(var state, var trigger)  => $"{trigger} not allowed in {state}",
-    _ => throw new UnreachableException(), // silences CS8509; see below
+    _ => throw new UnreachableException(),
 };
+
+enum GateState { Locked, Unlocked }
+enum GateTrigger { Coin, Pass }
 ```
 
-Run the full example with `dotnet run --project samples/Statelite.Sample`.
+The [runnable samples](samples/README.md) build from that foundation with ordered
+guards, async rules and actions, cancellation, queries, and transition events:
+
+```sh
+dotnet run --project samples/Statelite.Sample           # run every sample
+dotnet run --project samples/Statelite.Sample -- async  # run one by name
+```
 
 ## The union design
 
@@ -181,8 +181,8 @@ targets `net10.0` when built with the current stable SDK — so `dotnet build` a
 `dotnet test` work on either. The fallback is meant to be deleted once .NET 11 ships.
 
 ```sh
-dotnet test                                       # 48 tests
-dotnet run --project samples/Statelite.Sample     # demo
+dotnet test                                      # 48 tests
+dotnet run --project samples/Statelite.Sample    # run all samples
 ```
 
 ## License
